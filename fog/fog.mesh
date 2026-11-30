@@ -1,0 +1,5 @@
+material: "/fog/fog.material"
+vertices: "/fog/slices.buffer"
+textures: "/fog/mist.png"
+textures: "/fog/mist.png"
+position_stream: "position"

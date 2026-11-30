@@ -1,0 +1,16 @@
+#version 140
+in highp vec4 position;
+in mediump float slice_weight;
+uniform fog_transforms {
+    highp mat4 world;
+    highp mat4 view_proj;
+    vec4 patch_size; // Local width, thickness and depth
+};
+out highp vec4 patch_coords; // XY = field UV, ZW = local width and depth
+out mediump vec2 layer;
+void main() {
+    vec4 p = world * vec4(position.xyz * patch_size.xyz, 1.0);
+    patch_coords = vec4(position.xz + 0.5, patch_size.xz);
+    layer = vec2(position.y + 0.55, slice_weight);
+    gl_Position = view_proj * p;
+}

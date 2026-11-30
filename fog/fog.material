@@ -1,0 +1,26 @@
+name: "ground_fog"
+tags: "particle"
+vertex_program: "/fog/fog.vp"
+fragment_program: "/fog/fog.fp"
+vertex_space: VERTEX_SPACE_LOCAL
+vertex_constants { name: "world" type: CONSTANT_TYPE_WORLD }
+vertex_constants { name: "view_proj" type: CONSTANT_TYPE_VIEWPROJ }
+vertex_constants { name: "patch_size" type: CONSTANT_TYPE_USER value { x: 4000 y: 47 z: 4000 } }
+fragment_constants { name: "body_contact" type: CONSTANT_TYPE_USER value { x: 75 y: 1.0 z: 0.92 w: 1 } }
+fragment_constants { name: "footprint" type: CONSTANT_TYPE_USER value {} }
+fragment_constants { name: "tint" type: CONSTANT_TYPE_USER value { x: 0.61 y: 0.76 z: 0.88 w: 1.8 } }
+fragment_constants { name: "motion" type: CONSTANT_TYPE_USER value { x: 0.00055 z: 0.69 } }
+samplers {
+  name: "mist_noise"
+  wrap_u: WRAP_MODE_REPEAT
+  wrap_v: WRAP_MODE_REPEAT
+  filter_min: FILTER_MODE_MIN_LINEAR
+  filter_mag: FILTER_MODE_MAG_LINEAR
+}
+samplers {
+  name: "flow_map"
+  wrap_u: WRAP_MODE_CLAMP_TO_EDGE
+  wrap_v: WRAP_MODE_CLAMP_TO_EDGE
+  filter_min: FILTER_MODE_MIN_LINEAR
+  filter_mag: FILTER_MODE_MAG_LINEAR
+}

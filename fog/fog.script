@@ -1,0 +1,162 @@
+local field = require("fog.field")
+
+-- We expose these settings in the editor so each fog patch can be tuned on its own.
+-- The size is local to the patch. X and Z cover the ground, and Y sets the thickness.
+go.property("player", msg.url())
+go.property("size", vmath.vector3(4000, 47, 4000))
+go.property("color", vmath.vector3(0.61, 0.76, 0.88))
+go.property("density", 1.8)
+go.property("cloud_size", 1)
+go.property("wind_speed", 1)
+go.property("swirl_strength", 1)
+go.property("trail_fade_time", 62)
+go.property("clear_radius", 20)
+go.property("clear_strength", 1.0)
+go.property("wake_strength", 1.0)
+go.property("interaction_height", 200)
+
+local mesh = "#mesh"
+local BASE_NOISE_SCALE, BASE_WIND_SPEED, BASE_WARP = 0.00055, 0.03, 1.25
+
+local function upload(self)
+	-- We write one pixel per grid cell. Red and green store how far the mist has
+	-- moved along X and Z, including a small lead from its current speed. Blue stores density.
+	field.pack(self.field, self.stream)
+	resource.set_texture(self.texture, self.params, self.pixels)
+end
+
+function init(self)
+	self.url = msg.url()
+	self.field = field.new()
+	self.drift, self.accumulator = 0, 0
+	self.visible = true
+	self.motion = vmath.vector4()
+	self.footprint = vmath.vector4()
+	self.contact = vmath.vector4()
+	-- We keep one pixel buffer and one texture for the life of this patch.
+	self.params = { width = field.size, height = field.size, type = graphics.TEXTURE_TYPE_2D,
+		format = graphics.TEXTURE_FORMAT_RGBA, num_mip_maps = 1 }
+	local layout = {
+		{ name = hash("rgba"), type = buffer.VALUE_TYPE_UINT8, count = 4 }
+	}
+	self.pixels = buffer.create(field.size*field.size, layout)
+	self.stream = buffer.get_stream(self.pixels, "rgba")
+	field.pack(self.field, self.stream)
+	-- We include the collection socket and object path so each patch gets its own texture.
+	local prefix = "/fog_" .. hash_to_hex(self.url.socket) .. "_" .. hash_to_hex(self.url.path)
+	self.texture = resource.create_texture(prefix .. "_flow.texturec", self.params, self.pixels)
+	go.set(mesh, "texture1", self.texture)
+end
+
+function final(self)
+	resource.release(self.texture)
+end
+
+local function update_appearance(self, dt, wind)
+	local size, color = self.size, self.color
+	local width, depth = math.max(0.001, size.x), math.max(0.001, size.z)
+	-- We update the mesh when the size changes and forget the old grid position.
+	-- Otherwise, resizing could look like the player moved across the grid.
+	if width ~= self.width or depth ~= self.depth or size.y ~= self.thickness then
+		self.width, self.depth, self.thickness = width, depth, size.y
+		go.set(mesh, "patch_size", vmath.vector4(width, math.max(0, size.y), depth, 0))
+		self.last_x, self.last_z = nil, nil
+	end
+	if color ~= self.last_color or self.density ~= self.last_density then
+		self.last_color, self.last_density = vmath.vector3(color), self.density
+		go.set(mesh, "tint", vmath.vector4(color.x, color.y, color.z, math.max(0, self.density)))
+	end
+	-- We add this frame's drift to the distance already travelled. If the wind
+	-- changes, the clouds keep moving from where they are.
+	self.drift = self.drift + dt * wind
+	self.motion.x = BASE_NOISE_SCALE / math.max(self.cloud_size, 0.001)
+	self.motion.y = self.drift
+	self.motion.z = BASE_WARP * math.max(0, self.swirl_strength)
+	go.set(mesh, "motion", self.motion)
+end
+
+local function update_contact(self, dt)
+	local target = self.player
+	local p, proximity = nil, 0
+	-- We use the player's position relative to the fog patch so the clearing
+	-- lines up with the mesh even if we move or rotate the patch.
+	if target ~= self.url and target.socket == self.url.socket and go.exists(target) then
+		p = go.world_to_local_position(go.get_world_position(target), self.url)
+		-- We measure how far the player is above or below the patch in world units.
+		-- We scale the interaction range with the footprint so thinning the slices
+		-- does not also shrink the range.
+		local scale = go.get_world_scale()
+		local distance = math.abs(p.y * scale.y)
+		local footprint_scale = math.sqrt(math.abs(scale.x * scale.z))
+		local height = math.max(0.001, self.interaction_height) * footprint_scale
+		proximity = math.min(1, math.max(0, 4 * (1 - distance / height)))
+	end
+
+	-- We drop old positions when the player leaves range or we switch targets.
+	-- The next sample starts a fresh trail instead of drawing a line from the old spot.
+	if target ~= self.last_target or proximity == 0 then
+		self.foot_x, self.foot_z, self.last_x, self.last_z = nil, nil, nil, nil
+	end
+	self.last_target = target
+	if proximity > 0 then
+		-- We put the clearing slightly ahead of the feet as the player moves.
+		-- We cap that lead at half the radius so a large step cannot pull it too far.
+		local scale = math.min(2, 0.055 / math.max(dt, 0.001))
+		local dx = (p.x - (self.foot_x or p.x)) * scale
+		local dz = (p.z - (self.foot_z or p.z)) * scale
+		local limit = math.min(1, math.max(0, self.clear_radius) * 0.5 / math.max(0.001, math.sqrt(dx*dx + dz*dz)))
+		self.foot_x, self.foot_z = p.x, p.z
+		self.footprint.x, self.footprint.y = p.x, p.z
+		self.footprint.z, self.footprint.w = dx*limit, dz*limit
+		go.set(mesh, "footprint", self.footprint)
+	end
+	-- We clear a little less in the upper slices so some mist stays around the player.
+	local strength = math.min(1, math.max(0, self.clear_strength))
+	self.contact.x, self.contact.y = math.max(0.001, self.clear_radius), strength
+	self.contact.z, self.contact.w = 0.92 * strength, self.clear_radius > 0 and proximity or 0
+	go.set(mesh, "body_contact", self.contact)
+	return proximity
+end
+
+function update(self, dt)
+	-- We update the visible drift and the clearing around the feet every frame.
+	-- We step the trail at a fixed 30 Hz and limit catch-up work after a slow frame.
+	local wind = BASE_WIND_SPEED * self.wind_speed
+	update_appearance(self, dt, wind)
+	local proximity = update_contact(self, dt)
+	self.accumulator = math.min(self.accumulator + dt, 4 * field.step)
+	local steps = math.floor(self.accumulator / field.step)
+	if steps == 0 then return end
+	self.accumulator = self.accumulator - steps * field.step
+
+	local x, z, dx, dz = 0, 0, 0, 0
+	if proximity > 0 then
+		-- We map the patch to grid coordinates, where 0 is the center of the first cell.
+		-- We spread the player's movement over the ticks we need to run this frame.
+		x = (self.foot_x/self.width + 0.5)*field.size - 0.5
+		z = (self.foot_z/self.depth + 0.5)*field.size - 0.5
+		dx, dz = (x-(self.last_x or x))/steps, (z-(self.last_z or z))/steps
+		self.last_x, self.last_z = x, z
+	end
+	local push = math.max(0, self.wake_strength) * proximity
+	-- We move and refill the existing trail before adding the next disturbance.
+	-- We upload the result once after all the ticks, and skip it if the grid is at rest.
+	for n = 1, steps do
+		field.advance_trail(self.field, self.trail_fade_time, wind)
+		if push > 0 then
+			field.walk(self.field, x-(steps-n)*dx, z-(steps-n)*dz, dx*push, dz*push, self.trail_fade_time > 0)
+		end
+	end
+	if not self.field.resting then upload(self) end
+end
+
+function on_message(self, id)
+	if id == hash("fog_toggle") then
+		self.visible = not self.visible
+		msg.post(mesh, self.visible and "enable" or "disable")
+	elseif id == hash("fog_reset") then
+		field.reset(self.field)
+		-- We upload the reset right away to erase the old trail from the screen.
+		upload(self)
+	end
+end
